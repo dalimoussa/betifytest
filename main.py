@@ -22,6 +22,76 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+# ============================================================================
+# SPORTS TO SCRAPE (True = scrape, False = skip)
+# Set USE_SPORT_FILTER = False to scrape EVERY sport on Betify automatically.
+# You can also override this at runtime with: --sports "Football,Tennis"
+# ============================================================================
+USE_SPORT_FILTER = True
+
+SPORTS_ENABLED: Dict[str, bool] = {
+    # Main sports
+    "Football": True,
+    "Tennis": True,
+    "Basketball": True,
+    "Handball": True,
+    "Cyclisme": True,
+    "Golf": True,
+    "Formule 1": True,
+
+    # Other real sports
+    "Hockey sur glace": False,
+    "Volley-ball": False,
+    "Rugby à XV": False,
+    "Rugby à 13": False,
+    "Football américain": False,
+    "Baseball": False,
+    "Arts martiaux mixtes": False,
+    "Boxe": False,
+    "Tennis de table": False,
+    "Fléchettes": False,
+    "Snooker": False,
+    "Cricket": False,
+    "Futsal": False,
+    "Water-polo": False,
+    "Football Australien": False,
+    "Basket-ball à trois": False,
+    "Bandy": False,
+    "Floorball": False,
+    "Crosse": False,
+    "Kabaddi": False,
+    "Sumo": False,
+    "Catch": False,
+    "Echecs": False,
+    "Biathlon": False,
+    "Ski alpin": False,
+    "Saut à ski": False,
+    "Cross-country": False,
+    "Nascar": False,
+    "Courses d'IndyCar": False,
+    "Speedway": False,
+
+    # Esports / Virtual
+    "eFootball": False,
+    "eFootball : Volta": False,
+    "eFootball : Pénalty": False,
+    "FC 27": False,
+    "eBasket-ball": False,
+    "NBA 2K27": False,
+    "eTennis": False,
+    "AO Tennis 2": False,
+    "eCombat": False,
+    "V-Cricket": False,
+    "eCricket : Chauves-souris de X-Battle": False,
+    "eVaquejada": False,
+    "Counter-Strike": False,
+    "Dota 2": False,
+    "League of Legends": False,
+    "King of Glory": False,
+    "Mobile Legends": False,
+    "Call of Duty": False,
+}
+
 from betify_cdp import BetifyCDPSession, load_config
 from betify_parser import build_sport_dataset
 from validation import summarize_dataset, validate_dataset
@@ -104,7 +174,13 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
         sports_filter = [s.strip() for s in args.sports.split(",") if s.strip()]
     elif isinstance(config.get("sports_filter"), list) and config["sports_filter"]:
         sports_filter = [str(s).strip() for s in config["sports_filter"] if str(s).strip()]
+    elif USE_SPORT_FILTER:
+        sports_filter = [name for name, enabled in SPORTS_ENABLED.items() if enabled]
+        if not sports_filter:
+            raise RuntimeError("No sports enabled in SPORTS_ENABLED at the top of main.py.")
     filter_set = {s.lower() for s in sports_filter}
+    if filter_set:
+        print(f"  [*] Sport filter active ({len(sports_filter)}): {', '.join(sports_filter)}")
 
     limit_per_sport = int(args.limit) if args.limit and args.limit > 0 else 0
     scraped_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

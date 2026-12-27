@@ -17,6 +17,10 @@ pip install -r requirements.txt
 - Double-click `run_betify.bat` to open Chrome, fetch all sports (prematch, live, and outrights), validate the output, and save `all_matches.json`.
 - Double-click `run_betify_full.bat` to also pull extra per-match markets (handicaps, corners, cards, player props). It uses slower pacing to avoid rate limits.
 
+## Choosing Sports
+
+Edit `SPORTS_ENABLED` at the top of `main.py` (`True` to scrape, `False` to skip). Set `USE_SPORT_FILTER = False` to scrape every sport automatically.
+
 ## Useful Commands
 
 ```bash
