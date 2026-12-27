@@ -1,0 +1,42 @@
+# Betify Scraper
+
+Extracts live and prematch odds from `https://betify10.sh/fr/sport` into `all_matches.json`.
+
+## Requirements
+
+- Windows with Python 3.10+
+- Google Chrome installed
+- Dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+## How to Run
+
+- Double-click `run_betify.bat` to open Chrome, fetch all sports (prematch, live, and outrights), validate the output, and save `all_matches.json`.
+- Double-click `run_betify_full.bat` to also pull extra per-match markets (handicaps, corners, cards, player props). It uses slower pacing to avoid rate limits.
+
+## Useful Commands
+
+```bash
+python main.py --out all_matches.json --mode fast
+python main.py --out all_matches.json --mode full --sports "Football" --limit 20
+python main.py --out all_matches_en.json --mode fast --lang en
+python main.py --verify-only --out all_matches.json
+```
+
+## Files
+
+- `run_betify.bat` - default launcher (all sports snapshot)
+- `run_betify_full.bat` - extra per-match markets launcher
+- `main.py` - main script and CLI options
+- `betify_cdp.py` - Chrome CDP connection and rate-limit protection
+- `betify_parser.py` - sports, names, and odds parser
+- `validation.py` - checks odds, names, duplicates, and JSON format
+- `config.json` - URL, language, port, and pacing settings
+- `all_matches.json` - generated output file
+
+## Note
+
+Betify runs on Betby. Bulk snapshot mode (`run_betify.bat`) pulls all sports cleanly in one pass. Per-match extra markets (`run_betify_full.bat`) are rate-limited by the server, so target specific sports or small limits when using it.

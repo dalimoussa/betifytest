@@ -1,0 +1,19 @@
+{
+  "target_url": "https://betify10.sh/fr/sport",
+  "lang": "fr",
+  "cdp_port": 9222,
+  "mode": "fast",
+  "include_prematch": true,
+  "include_live": true,
+  "fetch_event_descriptions": true,
+  "concurrency": 2,
+  "request_delay_ms": 350,
+  "max_retries": 1,
+  "max_consecutive_blocks": 3,
+  "output_file": "all_matches.json",
+  "sports_filter": [],
+  "proxy": "",
+  "fallback_brand_id": "2245581113223421952",
+  "fallback_api_base": "https://api-h-c7818b61-608.sptpub.com",
+  "keep_browser_open": true
+}
