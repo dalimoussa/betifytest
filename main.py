@@ -321,7 +321,11 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
         if fetch_descs and selected_bundle:
             desc_targets = [
                 item for item in selected_bundle
-                if _needs_event_description(item["event"], global_markets, check_player_props_flag=(mode == "full"))
+                if _needs_event_description(
+                    item["event"],
+                    global_markets,
+                    check_player_props_flag=(item.get("provenance") == "api"),
+                )
             ]
             if desc_targets:
                 desc_url_to_eid: Dict[str, str] = {}
