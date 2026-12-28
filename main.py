@@ -93,8 +93,47 @@ SPORTS_ENABLED: Dict[str, bool] = {
 }
 
 from betify_cdp import BetifyCDPSession, load_config
-from betify_parser import build_sport_dataset
+from betify_parser import build_sport_dataset, market_matches_filter
 from validation import summarize_dataset, validate_dataset
+
+
+def load_markets_filter(path: str) -> Dict[str, Any]:
+    """Load optional markets.json filter configuration."""
+    defaults: Dict[str, Any] = {
+        "enabled": False,
+        "fetch_player_descriptions": True,
+        "include_ids": [],
+        "include_names": [],
+        "include_keywords": [],
+        "exclude_ids": [],
+        "exclude_names": [],
+        "exclude_keywords": [],
+    }
+    if not path or not os.path.exists(path):
+        return defaults
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception as exc:
+        print(f"  [WARN] Could not parse {path} ({exc}); keeping all markets.")
+        return defaults
+    if not isinstance(raw, dict):
+        return defaults
+    cfg = dict(defaults)
+    cfg["enabled"] = bool(raw.get("enabled", False))
+    cfg["fetch_player_descriptions"] = bool(raw.get("fetch_player_descriptions", True))
+    for key in (
+        "include_ids",
+        "include_names",
+        "include_keywords",
+        "exclude_ids",
+        "exclude_names",
+        "exclude_keywords",
+    ):
+        vals = raw.get(key)
+        if isinstance(vals, list):
+            cfg[key] = [str(v).strip() for v in vals if str(v).strip()]
+    return cfg
 
 
 def _merge_meta(target: Dict[str, Any], incoming: Optional[Dict[str, Any]]) -> None:
@@ -125,18 +164,48 @@ def _needs_event_description(
     ev_raw: Dict[str, Any],
     global_markets: Dict[str, Any],
     check_player_props_flag: bool = True,
+    markets_filter: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """Return True if an event needs /api/v3/descriptions/.../event/{id}/{lang}."""
-    desc = ev_raw.get("desc") or {}
-    if desc.get("type") in ("tournament", "stage"):
-        return True
-    if check_player_props_flag and desc.get("player_props"):
-        return True
+    filter_active = bool(markets_filter and markets_filter.get("enabled"))
+    allow_player_descs = True if not filter_active else bool(markets_filter.get("fetch_player_descriptions", True))
+
     raw_markets = ev_raw.get("markets") or {}
     if not isinstance(raw_markets, dict):
         return False
-    for mid, spec_map in raw_markets.items():
-        mid_str = str(mid)
+
+    # Check if at least one market could pass markets_filter before fetching descriptions
+    def _market_may_pass(mid_str: str) -> bool:
+        if not filter_active:
+            return True
+        gl_entry = global_markets.get(mid_str) or {}
+        gl_name = str(gl_entry.get("name") or "")
+        # When global name contains placeholders or is missing, check ID/keyword safely
+        return market_matches_filter(
+            mid_str,
+            gl_name,
+            markets_filter,
+            name_is_template=(not gl_name or "{" in gl_name),
+        )
+
+    kept_mids = [str(mid) for mid in raw_markets.keys() if _market_may_pass(str(mid))]
+    if filter_active and not kept_mids:
+        return False
+
+    desc = ev_raw.get("desc") or {}
+    if desc.get("type") in ("tournament", "stage"):
+        return True
+    ids_only_filter = (
+        filter_active
+        and bool(markets_filter.get("include_ids"))
+        and not markets_filter.get("include_names")
+        and not markets_filter.get("include_keywords")
+    )
+    if allow_player_descs and check_player_props_flag and not ids_only_filter and desc.get("player_props"):
+        return True
+
+    for mid_str in kept_mids:
+        spec_map = raw_markets.get(mid_str)
         if mid_str == "2000000":
             return True
         if not isinstance(spec_map, dict):
@@ -147,12 +216,14 @@ def _needs_event_description(
             s = str(spec_str or "")
             if s.startswith("variant=") and s not in gl_variants:
                 return True
-            if "playerprops" in s or "outcometext" in s:
+            if allow_player_descs and ("playerprops" in s or "outcometext" in s):
                 return True
             if isinstance(outs_map, dict):
                 for oid in outs_map.keys():
                     os_str = str(oid)
                     if ":" in os_str:
+                        if not allow_player_descs and os_str.startswith("ab:player:"):
+                            continue
                         return True
     return False
 
@@ -181,6 +252,28 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
     filter_set = {s.lower() for s in sports_filter}
     if filter_set:
         print(f"  [*] Sport filter active ({len(sports_filter)}): {', '.join(sports_filter)}")
+
+    default_markets_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "markets.json")
+    markets_path = args.markets_file or default_markets_path
+    markets_filter = load_markets_filter(markets_path)
+    if markets_filter.get("enabled"):
+        summary_parts = [
+            f"{k}={len(markets_filter[k])}"
+            for k in (
+                "include_ids",
+                "include_names",
+                "include_keywords",
+                "exclude_ids",
+                "exclude_names",
+                "exclude_keywords",
+            )
+            if markets_filter.get(k)
+        ]
+        summary_str = ", ".join(summary_parts) if summary_parts else "no rules (keeping all)"
+        print(
+            f"  [*] Market filter active ({os.path.basename(markets_path)}): "
+            f"{summary_str} | fetch_player_descriptions={markets_filter.get('fetch_player_descriptions', True)}"
+        )
 
     limit_per_sport = int(args.limit) if args.limit and args.limit > 0 else 0
     scraped_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -325,6 +418,7 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
                     item["event"],
                     global_markets,
                     check_player_props_flag=(item.get("provenance") == "api"),
+                    markets_filter=markets_filter,
                 )
             ]
             if desc_targets:
@@ -364,6 +458,7 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
             target_url=config.get("target_url", "https://betify10.sh/fr/sport"),
             scraped_at=scraped_at,
             sports_filter=sports_filter,
+            markets_filter=markets_filter,
         )
 
     elapsed = time.time() - start_time
@@ -433,6 +528,7 @@ def main() -> None:
     parser.add_argument("--lang", default=None, choices=["fr", "en"], help="Language for sport/market names (default: fr)")
     parser.add_argument("--mode", default=None, choices=["full", "fast"], help="full = all markets per event, fast = snapshot main markets")
     parser.add_argument("--sports", default=None, help="Comma-separated sport names/slugs/ids to scrape (default: ALL sports)")
+    parser.add_argument("--markets-file", default=None, help="Path to markets.json filter file (default: markets.json)")
     parser.add_argument("--limit", type=int, default=0, help="Optional max events per sport (0 = no limit)")
     parser.add_argument("--concurrency", type=int, default=None, help="Parallel in-browser requests for full mode")
     parser.add_argument("--delay-ms", type=int, default=None, help="Per-worker delay in ms between requests")

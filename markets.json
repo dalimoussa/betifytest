@@ -1,0 +1,33 @@
+{
+  "enabled": false,
+  "fetch_player_descriptions": true,
+  "include_ids": [],
+  "include_names": [],
+  "include_keywords": [],
+  "exclude_ids": [],
+  "exclude_names": [],
+  "exclude_keywords": [],
+  "examples_market_ids": {
+    "1x2": "1",
+    "Se qualifier": "2",
+    "Double chance": "10",
+    "Handicap": "16",
+    "Total (Plus/Moins)": "18",
+    "Les deux équipes marquent (BTTS)": "29",
+    "1re mi-temps - 1x2": "60",
+    "1re mi-temps - total": "68",
+    "Vainqueur (Tennis)": "186",
+    "Handicap du jeu (Tennis)": "187",
+    "Handicap de set (Tennis)": "188",
+    "Jeux au total (Tennis)": "189",
+    "Set X - vainqueur (Tennis)": "202",
+    "Sets au total (Tennis)": "314",
+    "Vainqueur inclus prolongations (Basketball)": "219",
+    "Handicap inclus prolongations (Basketball)": "223",
+    "Total inclus prolongations (Basketball)": "225",
+    "Joueur reçoit un carton": "150122",
+    "Joueur reçoit un carton rouge": "150123",
+    "Vainqueur compétition (Outright)": "2000000",
+    "Meilleur buteur": "2001000"
+  }
+}

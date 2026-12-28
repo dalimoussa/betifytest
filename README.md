@@ -21,6 +21,12 @@ pip install -r requirements.txt
 
 Edit `SPORTS_ENABLED` at the top of `main.py` (`True` to scrape, `False` to skip). Set `USE_SPORT_FILTER = False` to scrape every sport automatically.
 
+## Choosing Markets
+
+Edit `markets.json` and set `"enabled": true` to keep only selected markets (`include_ids`, `include_names`, `include_keywords`) or drop unwanted ones (`exclude_ids`, `exclude_names`, `exclude_keywords`). Set `"fetch_player_descriptions": false` to skip player-name requests when you don't need player markets. Common market IDs are listed in `examples_market_ids`.
+
+Note: Betby's `v4` endpoint always returns all markets for a match in one request, so `markets.json` shrinks the JSON and can skip description calls, but does not reduce the number of `v4` requests.
+
 ## Useful Commands
 
 ```bash
@@ -39,6 +45,7 @@ python main.py --verify-only --out all_matches.json
 - `betify_parser.py` - sports, names, and odds parser
 - `validation.py` - checks odds, names, duplicates, and JSON format
 - `config.json` - URL, language, port, and pacing settings
+- `markets.json` - optional market filter config (keep/exclude markets, skip player descriptions)
 - `all_matches.json` - generated output file
 
 ## Note

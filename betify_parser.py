@@ -199,12 +199,68 @@ def _find_variant_entry(
     return market_name, market_type, outcome_names
 
 
+def market_matches_filter(
+    market_id: str,
+    market_name: str,
+    markets_filter: Optional[Dict[str, Any]],
+    name_is_template: bool = False,
+) -> bool:
+    """
+    Return True if a market passes the optional markets.json filter.
+    When name_is_template=True (pre-check before event descriptions are loaded),
+    only exclude by ID/non-placeholder keywords and never drop a market whose
+    exact resolved name is not known yet.
+    """
+    if not markets_filter or not markets_filter.get("enabled"):
+        return True
+
+    mid = str(market_id).strip()
+    name_low = str(market_name or "").strip().lower()
+
+    ex_ids = {str(x).strip() for x in (markets_filter.get("exclude_ids") or [])}
+    ex_names = {str(x).strip().lower() for x in (markets_filter.get("exclude_names") or [])}
+    ex_kw = [str(x).strip().lower() for x in (markets_filter.get("exclude_keywords") or []) if str(x).strip()]
+
+    if mid in ex_ids:
+        return False
+    if not name_is_template:
+        if name_low in ex_names:
+            return False
+        if any(kw in name_low for kw in ex_kw):
+            return False
+    elif name_low and "{" not in name_low:
+        if name_low in ex_names:
+            return False
+        if any(kw in name_low for kw in ex_kw):
+            return False
+
+    in_ids = {str(x).strip() for x in (markets_filter.get("include_ids") or [])}
+    in_names = {str(x).strip().lower() for x in (markets_filter.get("include_names") or [])}
+    in_kw = [str(x).strip().lower() for x in (markets_filter.get("include_keywords") or []) if str(x).strip()]
+
+    if not in_ids and not in_names and not in_kw:
+        return True
+
+    if mid in in_ids:
+        return True
+    if name_is_template:
+        # If include_names/include_keywords are used and final name isn't resolved yet,
+        # keep it for pre-check so the final resolved-name check decides accurately.
+        return bool(in_names or in_kw)
+    if name_low in in_names:
+        return True
+    if any(kw in name_low for kw in in_kw):
+        return True
+    return False
+
+
 def parse_event_markets(
     raw_markets: Dict[str, Any],
     competitors: List[Dict[str, Any]],
     global_markets: Dict[str, Any],
     event_desc: Optional[Dict[str, Any]] = None,
     provenance_tag: str = "api",
+    markets_filter: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, str], int, int]:
     """
     Parse every active market and specifier line for one event.
@@ -261,6 +317,9 @@ def parse_event_markets(
             resolved_mkt_name = resolve_template(raw_mkt_name, competitors, spec_dict, players_by_id)
             if not resolved_mkt_name:
                 resolved_mkt_name = f"Market {mid_str}"
+
+            if not market_matches_filter(mid_str, resolved_mkt_name, markets_filter):
+                continue
 
             # Group by (market_id, resolved_mkt_name) so different markets never overwrite each other
             group_key = f"{mid_str}::{resolved_mkt_name}"
@@ -333,6 +392,7 @@ def build_sport_dataset(
     target_url: str,
     scraped_at: str,
     sports_filter: Optional[List[str]] = None,
+    markets_filter: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Assemble the final JSON dataset grouped by sport, matching the clean
@@ -413,6 +473,7 @@ def build_sport_dataset(
             global_markets=global_markets,
             event_desc=ev_desc,
             provenance_tag=prov,
+            markets_filter=markets_filter,
         )
 
         # Skip events with zero active odds
