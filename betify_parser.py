@@ -199,6 +199,110 @@ def _find_variant_entry(
     return market_name, market_type, outcome_names
 
 
+def has_include_rules(markets_filter: Optional[Dict[str, Any]]) -> bool:
+    """Return True if a filter defines any include_ids, include_names, or include_keywords."""
+    if not markets_filter or not markets_filter.get("enabled"):
+        return False
+    return bool(
+        markets_filter.get("include_ids")
+        or markets_filter.get("include_names")
+        or markets_filter.get("include_keywords")
+    )
+
+
+def exclude_only_filter(markets_filter: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of markets_filter with include_* rules cleared (keeps exclude_* rules)."""
+    return {
+        "enabled": bool(markets_filter.get("enabled", False)),
+        "fetch_player_descriptions": bool(markets_filter.get("fetch_player_descriptions", True)),
+        "keep_unmatched_sports": bool(markets_filter.get("keep_unmatched_sports", True)),
+        "include_ids": [],
+        "include_names": [],
+        "include_keywords": [],
+        "exclude_ids": list(markets_filter.get("exclude_ids") or []),
+        "exclude_names": list(markets_filter.get("exclude_names") or []),
+        "exclude_keywords": list(markets_filter.get("exclude_keywords") or []),
+        "has_sport_override": bool(markets_filter.get("has_sport_override", False)),
+    }
+
+
+def resolve_sport_markets_filter(
+    markets_filter: Optional[Dict[str, Any]],
+    sport_name: str,
+    sport_slug: str = "",
+    sport_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Return the effective market filter dict for a given sport.
+    If markets_filter['by_sport'] has an entry matching sport_name, sport_slug,
+    or sport_id (case-insensitive), that entry overrides the global include_* rules
+    so filtering one sport never hides the other sports.
+    """
+    if not markets_filter or not markets_filter.get("enabled"):
+        return markets_filter
+
+    by_sport = markets_filter.get("by_sport") or {}
+    if isinstance(by_sport, dict) and by_sport:
+        keys_low = {
+            str(k).strip().lower()
+            for k in (sport_name, sport_slug, sport_id)
+            if str(k or "").strip()
+        }
+        matched_entry = None
+        for sp_key, entry in by_sport.items():
+            if str(sp_key).strip().lower() in keys_low and isinstance(entry, dict):
+                matched_entry = entry
+                break
+        if matched_entry is not None:
+            def _str_list(val: Any) -> List[str]:
+                if not isinstance(val, list):
+                    return []
+                return [str(v).strip() for v in val if str(v).strip()]
+
+            return {
+                "enabled": bool(matched_entry.get("enabled", True)),
+                "fetch_player_descriptions": bool(
+                    matched_entry.get(
+                        "fetch_player_descriptions",
+                        markets_filter.get("fetch_player_descriptions", True),
+                    )
+                ),
+                "keep_unmatched_sports": False,
+                "include_ids": _str_list(matched_entry.get("include_ids")),
+                "include_names": _str_list(matched_entry.get("include_names")),
+                "include_keywords": _str_list(matched_entry.get("include_keywords")),
+                "exclude_ids": (
+                    _str_list(matched_entry.get("exclude_ids"))
+                    if "exclude_ids" in matched_entry
+                    else list(markets_filter.get("exclude_ids") or [])
+                ),
+                "exclude_names": (
+                    _str_list(matched_entry.get("exclude_names"))
+                    if "exclude_names" in matched_entry
+                    else list(markets_filter.get("exclude_names") or [])
+                ),
+                "exclude_keywords": (
+                    _str_list(matched_entry.get("exclude_keywords"))
+                    if "exclude_keywords" in matched_entry
+                    else list(markets_filter.get("exclude_keywords") or [])
+                ),
+                "has_sport_override": True,
+            }
+
+    return {
+        "enabled": True,
+        "fetch_player_descriptions": bool(markets_filter.get("fetch_player_descriptions", True)),
+        "keep_unmatched_sports": bool(markets_filter.get("keep_unmatched_sports", True)),
+        "include_ids": list(markets_filter.get("include_ids") or []),
+        "include_names": list(markets_filter.get("include_names") or []),
+        "include_keywords": list(markets_filter.get("include_keywords") or []),
+        "exclude_ids": list(markets_filter.get("exclude_ids") or []),
+        "exclude_names": list(markets_filter.get("exclude_names") or []),
+        "exclude_keywords": list(markets_filter.get("exclude_keywords") or []),
+        "has_sport_override": False,
+    }
+
+
 def market_matches_filter(
     market_id: str,
     market_name: str,
@@ -400,6 +504,7 @@ def build_sport_dataset(
     """
     filter_set = {s.strip().lower() for s in (sports_filter or []) if s.strip()}
     grouped: Dict[str, Dict[str, Any]] = {}
+    items_by_sport: Dict[str, List[Dict[str, Any]]] = {}
 
     for item in events_bundle:
         event_id = str(item["event_id"])
@@ -466,74 +571,133 @@ def build_sport_dataset(
             ev_status = "prematch"
             is_live_final = False
 
-        ev_desc = event_descriptions.get(event_id)
-        markets_out, mkt_source, mkt_prov, mkt_count, out_count = parse_event_markets(
-            raw_markets=event_raw.get("markets") or {},
-            competitors=competitors,
-            global_markets=global_markets,
-            event_desc=ev_desc,
-            provenance_tag=prov,
-            markets_filter=markets_filter,
-        )
-
-        # Skip events with zero active odds
-        if mkt_count == 0 or out_count == 0:
-            continue
-
-        record: Dict[str, Any] = {
-            "id": event_id,
-            "source": "betify10.sh",
-            "event_type": event_type,
-            "is_live": is_live_final,
-            "status": ev_status,
+        items_by_sport.setdefault(sport_id, []).append({
+            "event_id": event_id,
+            "event_raw": event_raw,
+            "is_live_final": is_live_final,
+            "ev_status": ev_status,
+            "prov": prov,
+            "desc": desc,
+            "state": state,
             "match_status_code": match_status_code,
             "match_status": match_status,
-            "date": date_str,
-            "kickoff": kickoff_str,
+            "date_str": date_str,
+            "kickoff_str": kickoff_str,
             "kickoff_utc": kickoff_utc,
-            "scraped_at": scraped_at,
-            "category": cat_name,
+            "sport_id": sport_id,
+            "sport_name": sport_name,
+            "sport_slug": sport_slug,
+            "sp_priority": int(sp_info.get("priority") or 0),
+            "cat_name": cat_name,
+            "cat_slug": cat_slug,
             "country_code": country_code,
-            "competition": tourn_name,
+            "tourn_name": tourn_name,
+            "tourn_slug": tourn_slug,
+            "event_type": event_type,
+            "competitors": competitors,
             "home": home,
             "away": away,
-            "competitors": competitors,
-            "score": event_raw.get("score") if is_live_final else None,
-            "clock": state.get("clock") if is_live_final else None,
-            "has_player_props": bool(desc.get("player_props")),
-            "has_bet_builder": bool(desc.get("bet_builder")),
-            "url": build_event_url(target_url, sport_slug, cat_slug, tourn_slug, str(desc.get("slug") or ""), event_id),
-            "market_count": mkt_count,
-            "outcome_count": out_count,
-            "markets": markets_out,
-            "market_source": mkt_source,
-            "market_provenance": mkt_prov,
+        })
+
+    def _build_sport_records(
+        prepared_items: List[Dict[str, Any]],
+        effective_filter: Optional[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        built: List[Dict[str, Any]] = []
+        for p in prepared_items:
+            ev_desc = event_descriptions.get(p["event_id"])
+            markets_out, mkt_source, mkt_prov, mkt_count, out_count = parse_event_markets(
+                raw_markets=p["event_raw"].get("markets") or {},
+                competitors=p["competitors"],
+                global_markets=global_markets,
+                event_desc=ev_desc,
+                provenance_tag=p["prov"],
+                markets_filter=effective_filter,
+            )
+            if mkt_count == 0 or out_count == 0:
+                continue
+            built.append({
+                "id": p["event_id"],
+                "source": "betify10.sh",
+                "event_type": p["event_type"],
+                "is_live": p["is_live_final"],
+                "status": p["ev_status"],
+                "match_status_code": p["match_status_code"],
+                "match_status": p["match_status"],
+                "date": p["date_str"],
+                "kickoff": p["kickoff_str"],
+                "kickoff_utc": p["kickoff_utc"],
+                "scraped_at": scraped_at,
+                "category": p["cat_name"],
+                "country_code": p["country_code"],
+                "competition": p["tourn_name"],
+                "home": p["home"],
+                "away": p["away"],
+                "competitors": p["competitors"],
+                "score": p["event_raw"].get("score") if p["is_live_final"] else None,
+                "clock": p["state"].get("clock") if p["is_live_final"] else None,
+                "has_player_props": bool(p["desc"].get("player_props")),
+                "has_bet_builder": bool(p["desc"].get("bet_builder")),
+                "url": build_event_url(
+                    target_url,
+                    p["sport_slug"],
+                    p["cat_slug"],
+                    p["tourn_slug"],
+                    str(p["desc"].get("slug") or ""),
+                    p["event_id"],
+                ),
+                "market_count": mkt_count,
+                "outcome_count": out_count,
+                "markets": markets_out,
+                "market_source": mkt_source,
+                "market_provenance": mkt_prov,
+            })
+        return built
+
+    fallback_sports: List[str] = []
+    for sport_id, prepared_items in items_by_sport.items():
+        first = prepared_items[0]
+        sport_name = first["sport_name"]
+        sport_slug = first["sport_slug"]
+        sport_filter = resolve_sport_markets_filter(markets_filter, sport_name, sport_slug, sport_id)
+        records = _build_sport_records(prepared_items, sport_filter)
+
+        # If a global include_* filter matched zero events in this sport (e.g. "1x2" on Tennis),
+        # keep the sport's markets (still honoring exclude_*) instead of hiding the sport.
+        if (
+            not records
+            and sport_filter
+            and sport_filter.get("enabled")
+            and not sport_filter.get("has_sport_override")
+            and sport_filter.get("keep_unmatched_sports", True)
+            and has_include_rules(sport_filter)
+        ):
+            records = _build_sport_records(prepared_items, exclude_only_filter(sport_filter))
+            if records:
+                fallback_sports.append(sport_name)
+
+        if not records:
+            continue
+
+        grouped[sport_id] = {
+            "sport": sport_name,
+            "sport_id": sport_id,
+            "slug": sport_slug,
+            "priority": first["sp_priority"],
+            "status": "available",
+            "event_count": len(records),
+            "live_count": sum(1 for r in records if r["is_live"]),
+            "prematch_count": sum(1 for r in records if not r["is_live"]),
+            "market_count": sum(r["market_count"] for r in records),
+            "outcome_count": sum(r["outcome_count"] for r in records),
+            "matches": records,
         }
 
-        if sport_id not in grouped:
-            grouped[sport_id] = {
-                "sport": sport_name,
-                "sport_id": sport_id,
-                "slug": sport_slug,
-                "priority": int(sp_info.get("priority") or 0),
-                "status": "available",
-                "event_count": 0,
-                "live_count": 0,
-                "prematch_count": 0,
-                "market_count": 0,
-                "outcome_count": 0,
-                "matches": [],
-            }
-
-        grp = grouped[sport_id]
-        grp["matches"].append(record)
-        grp["event_count"] += 1
-        if is_live_final:
-            grp["live_count"] += 1
-        else:
-            grp["prematch_count"] += 1
-        grp["market_count"] += mkt_count
-        grp["outcome_count"] += out_count
+    if fallback_sports:
+        print(
+            "  [*] Market filter: no matches for global include filter in "
+            f"{', '.join(fallback_sports)} -> kept their markets (exclude_* still applied)."
+        )
 
     # Sort sports by Betby display priority (descending, matching the site sidebar) then name
     ordered = sorted(

@@ -93,7 +93,13 @@ SPORTS_ENABLED: Dict[str, bool] = {
 }
 
 from betify_cdp import BetifyCDPSession, load_config
-from betify_parser import build_sport_dataset, market_matches_filter
+from betify_parser import (
+    build_sport_dataset,
+    exclude_only_filter,
+    has_include_rules,
+    market_matches_filter,
+    resolve_sport_markets_filter,
+)
 from validation import summarize_dataset, validate_dataset
 
 
@@ -102,12 +108,14 @@ def load_markets_filter(path: str) -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "enabled": False,
         "fetch_player_descriptions": True,
+        "keep_unmatched_sports": True,
         "include_ids": [],
         "include_names": [],
         "include_keywords": [],
         "exclude_ids": [],
         "exclude_names": [],
         "exclude_keywords": [],
+        "by_sport": {},
     }
     if not path or not os.path.exists(path):
         return defaults
@@ -119,9 +127,16 @@ def load_markets_filter(path: str) -> Dict[str, Any]:
         return defaults
     if not isinstance(raw, dict):
         return defaults
+
+    def _str_list(vals: Any) -> List[str]:
+        if not isinstance(vals, list):
+            return []
+        return [str(v).strip() for v in vals if str(v).strip()]
+
     cfg = dict(defaults)
     cfg["enabled"] = bool(raw.get("enabled", False))
     cfg["fetch_player_descriptions"] = bool(raw.get("fetch_player_descriptions", True))
+    cfg["keep_unmatched_sports"] = bool(raw.get("keep_unmatched_sports", True))
     for key in (
         "include_ids",
         "include_names",
@@ -130,9 +145,32 @@ def load_markets_filter(path: str) -> Dict[str, Any]:
         "exclude_names",
         "exclude_keywords",
     ):
-        vals = raw.get(key)
-        if isinstance(vals, list):
-            cfg[key] = [str(v).strip() for v in vals if str(v).strip()]
+        cfg[key] = _str_list(raw.get(key))
+
+    raw_by_sport = raw.get("by_sport")
+    by_sport_clean: Dict[str, Dict[str, Any]] = {}
+    if isinstance(raw_by_sport, dict):
+        for sp_name, entry in raw_by_sport.items():
+            sp_key = str(sp_name).strip()
+            if not sp_key or sp_key.startswith("_") or not isinstance(entry, dict):
+                continue
+            sp_cfg: Dict[str, Any] = {
+                "enabled": bool(entry.get("enabled", True)),
+            }
+            if "fetch_player_descriptions" in entry:
+                sp_cfg["fetch_player_descriptions"] = bool(entry["fetch_player_descriptions"])
+            for key in (
+                "include_ids",
+                "include_names",
+                "include_keywords",
+                "exclude_ids",
+                "exclude_names",
+                "exclude_keywords",
+            ):
+                if key in entry:
+                    sp_cfg[key] = _str_list(entry.get(key))
+            by_sport_clean[sp_key] = sp_cfg
+    cfg["by_sport"] = by_sport_clean
     return cfg
 
 
@@ -266,13 +304,15 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
                 "exclude_ids",
                 "exclude_names",
                 "exclude_keywords",
+                "by_sport",
             )
             if markets_filter.get(k)
         ]
         summary_str = ", ".join(summary_parts) if summary_parts else "no rules (keeping all)"
         print(
             f"  [*] Market filter active ({os.path.basename(markets_path)}): "
-            f"{summary_str} | fetch_player_descriptions={markets_filter.get('fetch_player_descriptions', True)}"
+            f"{summary_str} | keep_unmatched_sports={markets_filter.get('keep_unmatched_sports', True)} "
+            f"| fetch_player_descriptions={markets_filter.get('fetch_player_descriptions', True)}"
         )
 
     limit_per_sport = int(args.limit) if args.limit and args.limit > 0 else 0
@@ -412,13 +452,60 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
         # 4. Event descriptions for outrights, player props, and custom variants
         event_descriptions: Dict[str, Dict[str, Any]] = {}
         if fetch_descs and selected_bundle:
+            effective_filter_by_sport: Dict[str, Optional[Dict[str, Any]]] = {}
+            if markets_filter.get("enabled"):
+                events_by_sport: Dict[str, List[Dict[str, Any]]] = {}
+                for item in selected_bundle:
+                    sid = str((item["event"].get("desc") or {}).get("sport") or "")
+                    events_by_sport.setdefault(sid, []).append(item)
+                for sid, sp_items in events_by_sport.items():
+                    sp_info = sports_meta.get(sid) or {}
+                    sp_filter = resolve_sport_markets_filter(
+                        markets_filter,
+                        str(sp_info.get("name") or ""),
+                        str(sp_info.get("slug") or ""),
+                        sid,
+                    )
+                    if (
+                        sp_filter
+                        and sp_filter.get("enabled")
+                        and not sp_filter.get("has_sport_override")
+                        and sp_filter.get("keep_unmatched_sports", True)
+                        and has_include_rules(sp_filter)
+                    ):
+                        any_match = False
+                        for it in sp_items:
+                            raw_mkts = it["event"].get("markets") or {}
+                            if not isinstance(raw_mkts, dict):
+                                continue
+                            for mid in raw_mkts.keys():
+                                mid_str = str(mid)
+                                gl_name = str((global_markets.get(mid_str) or {}).get("name") or "")
+                                if market_matches_filter(
+                                    mid_str,
+                                    gl_name,
+                                    sp_filter,
+                                    name_is_template=(not gl_name or "{" in gl_name),
+                                ):
+                                    any_match = True
+                                    break
+                            if any_match:
+                                break
+                        if not any_match:
+                            sp_filter = exclude_only_filter(sp_filter)
+                    effective_filter_by_sport[sid] = sp_filter
+
             desc_targets = [
                 item for item in selected_bundle
                 if _needs_event_description(
                     item["event"],
                     global_markets,
                     check_player_props_flag=(item.get("provenance") == "api"),
-                    markets_filter=markets_filter,
+                    markets_filter=(
+                        effective_filter_by_sport.get(str((item["event"].get("desc") or {}).get("sport") or ""))
+                        if markets_filter.get("enabled")
+                        else markets_filter
+                    ),
                 )
             ]
             if desc_targets:

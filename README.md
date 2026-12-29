@@ -23,7 +23,12 @@ Edit `SPORTS_ENABLED` at the top of `main.py` (`True` to scrape, `False` to skip
 
 ## Choosing Markets
 
-Edit `markets.json` and set `"enabled": true` to keep only selected markets (`include_ids`, `include_names`, `include_keywords`) or drop unwanted ones (`exclude_ids`, `exclude_names`, `exclude_keywords`). Set `"fetch_player_descriptions": false` to skip player-name requests when you don't need player markets. Common market IDs are listed in `examples_market_ids`.
+Edit `markets.json` and set `"enabled": true`:
+
+- Use `by_sport` to filter one sport without affecting the others, e.g. `"by_sport": { "Football": { "include_ids": ["1", "29"] } }`.
+- Or use the global lists (`include_ids`, `include_names`, `include_keywords`, `exclude_ids`, `exclude_names`, `exclude_keywords`). With `"keep_unmatched_sports": true` (default), sports that don't have a globally selected market (e.g. Tennis when filtering `1x2`) keep their markets instead of disappearing.
+- Set `"fetch_player_descriptions": false` to skip player-name requests when you don't need player markets.
+- Common market IDs per sport are listed in `examples_by_sport`.
 
 Note: Betby's `v4` endpoint always returns all markets for a match in one request, so `markets.json` shrinks the JSON and can skip description calls, but does not reduce the number of `v4` requests.
 
