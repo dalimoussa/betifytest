@@ -266,6 +266,234 @@ def _needs_event_description(
     return False
 
 
+def _resolve_sports_filter(args, config: Dict[str, Any]) -> List[str]:
+    sports_filter: List[str] = []
+    if args.sports:
+        sports_filter = [s.strip() for s in args.sports.split(",") if s.strip()]
+    elif isinstance(config.get("sports_filter"), list) and config["sports_filter"]:
+        sports_filter = [str(s).strip() for s in config["sports_filter"] if str(s).strip()]
+    elif USE_SPORT_FILTER:
+        sports_filter = [name for name, enabled in SPORTS_ENABLED.items() if enabled]
+        if not sports_filter:
+            raise RuntimeError("No sports enabled in SPORTS_ENABLED at the top of main.py.")
+    return sports_filter
+
+
+def run_list_markets(args, config: Dict[str, Any]) -> bool:
+    """Fetch and write available_markets.json (all templates + markets seen per sport)."""
+    start_time = time.time()
+    lang = args.lang or config.get("lang", "fr")
+    include_prematch = (not args.no_prematch) and bool(config.get("include_prematch", True))
+    include_live = (not args.no_live) and bool(config.get("include_live", True))
+    sample_per_sport = int(args.limit) if args.limit and args.limit > 0 else 3
+    use_v4_sample = args.mode != "fast"
+    concurrency = int(args.concurrency or config.get("concurrency", 2))
+    delay_ms = int(args.delay_ms if args.delay_ms is not None else max(350, int(config.get("request_delay_ms", 350))))
+    retries = int(config.get("max_retries", 1))
+    max_blocks = int(config.get("max_consecutive_blocks", 3))
+    out_path = args.out or "available_markets.json"
+
+    sports_filter = _resolve_sports_filter(args, config)
+    filter_set = {s.lower() for s in sports_filter}
+    if filter_set:
+        print(f"  [*] Sport filter active ({len(sports_filter)}): {', '.join(sports_filter)}")
+
+    if args.url:
+        config = dict(config)
+        config["target_url"] = args.url
+
+    def _sort_mid_key(mid_str: str) -> Tuple[int, str]:
+        return (0, f"{int(mid_str):012d}") if mid_str.isdigit() else (1, mid_str)
+
+    try:
+        with BetifyCDPSession(config) as session:
+            print(f"  [*] Loading market dictionary (lang={lang})...")
+            st_m, global_markets = session.fetch_json(
+                f"/api/v3/descriptions/brand/{session.brand_id}/markets/{lang}",
+                retries=retries,
+            )
+            if st_m != 200 or not isinstance(global_markets, dict):
+                raise RuntimeError(f"Failed to load Betby market dictionary (status={st_m})")
+            print(f"  [*] Loaded {len(global_markets)} market templates.")
+
+            sports_meta: Dict[str, Any] = {}
+            events_by_id: Dict[str, Dict[str, Any]] = {}
+
+            if include_prematch:
+                print("  [*] Fetching prematch snapshot...")
+                pre_snap = _fetch_snapshot(session, "prematch", lang, retries=retries)
+                if pre_snap:
+                    _merge_meta(sports_meta, pre_snap.get("sports"))
+                    for eid, ev in (pre_snap.get("events") or {}).items():
+                        if isinstance(ev, dict):
+                            events_by_id[str(eid)] = {"event_id": str(eid), "event": ev, "feed": "prematch"}
+
+            if include_live:
+                print("  [*] Fetching live snapshot...")
+                live_snap = _fetch_snapshot(session, "live", lang, retries=retries)
+                if live_snap:
+                    _merge_meta(sports_meta, live_snap.get("sports"))
+                    for eid, ev in (live_snap.get("events") or {}).items():
+                        if isinstance(ev, dict):
+                            events_by_id[str(eid)] = {"event_id": str(eid), "event": ev, "feed": "live"}
+
+            if not events_by_id:
+                raise RuntimeError("No events returned from Betby snapshots.")
+
+            items_by_sport: Dict[str, List[Dict[str, Any]]] = {}
+            snap_counts: Dict[str, Dict[str, int]] = {}
+            for item in events_by_id.values():
+                desc = item["event"].get("desc") or {}
+                sid = str(desc.get("sport") or "")
+                if not sid:
+                    continue
+                sp_info = sports_meta.get(sid) or {}
+                sp_name = str(sp_info.get("name") or "")
+                sp_slug = str(sp_info.get("slug") or "")
+                if filter_set and sp_name.lower() not in filter_set and sp_slug.lower() not in filter_set and sid not in filter_set:
+                    continue
+                items_by_sport.setdefault(sid, []).append(item)
+                raw_mkts = item["event"].get("markets") or {}
+                if isinstance(raw_mkts, dict):
+                    sp_c = snap_counts.setdefault(sid, {})
+                    for mid, spec_map in raw_mkts.items():
+                        if isinstance(spec_map, dict) and spec_map:
+                            mid_str = str(mid)
+                            sp_c[mid_str] = sp_c.get(mid_str, 0) + 1
+
+            v4_counts: Dict[str, Dict[str, int]] = {}
+            v4_upgraded = 0
+            if use_v4_sample and items_by_sport:
+                ev_url_to_meta: Dict[str, Tuple[str, str]] = {}
+                ev_urls: List[str] = []
+                for sid, sp_items in items_by_sport.items():
+                    ranked = sorted(
+                        sp_items,
+                        key=lambda it: (
+                            0 if (it["event"].get("desc") or {}).get("type") == "match" else 1,
+                            0 if (it["event"].get("desc") or {}).get("player_props") else 1,
+                            -len(it["event"].get("markets") or {}),
+                        ),
+                    )
+                    for it in ranked[:sample_per_sport]:
+                        u = f"/api/v4/{it['feed']}/brand/{session.brand_id}/event/{lang}/{it['event_id']}"
+                        ev_url_to_meta[u] = (sid, it["event_id"])
+                        ev_urls.append(u)
+
+                if ev_urls:
+                    print(
+                        f"  [*] Sampling up to {sample_per_sport} events/sport on v4 "
+                        f"({len(ev_urls)} requests total, concurrency={concurrency}, delay={delay_ms}ms)..."
+                    )
+                    batch_res = session.fetch_json_batch(
+                        ev_urls,
+                        concurrency=concurrency,
+                        delay_ms=delay_ms,
+                        retries=retries,
+                        chunk_size=20,
+                        max_consecutive_blocks=max_blocks,
+                        label="sample-markets",
+                    )
+                    for u, (st, data) in batch_res.items():
+                        if st != 200 or not isinstance(data, dict):
+                            continue
+                        sid, eid = ev_url_to_meta[u]
+                        full_ev = (data.get("events") or {}).get(eid)
+                        raw_mkts = full_ev.get("markets") if isinstance(full_ev, dict) else None
+                        if isinstance(raw_mkts, dict) and raw_mkts:
+                            v4_upgraded += 1
+                            sp_c = v4_counts.setdefault(sid, {})
+                            for mid, spec_map in raw_mkts.items():
+                                if isinstance(spec_map, dict) and spec_map:
+                                    mid_str = str(mid)
+                                    sp_c[mid_str] = sp_c.get(mid_str, 0) + 1
+                    print(f"    -> Sampled {v4_upgraded}/{len(ev_urls)} events on v4.")
+
+            ordered_sids = sorted(
+                items_by_sport.keys(),
+                key=lambda sid: (
+                    -int((sports_meta.get(sid) or {}).get("priority") or 0),
+                    str((sports_meta.get(sid) or {}).get("name") or sid).lower(),
+                ),
+            )
+            by_sport_out: Dict[str, List[Dict[str, Any]]] = {}
+            for sid in ordered_sids:
+                sp_name = str((sports_meta.get(sid) or {}).get("name") or f"Sport {sid}")
+                sc = snap_counts.get(sid, {})
+                vc = v4_counts.get(sid, {})
+                all_mids = set(sc.keys()) | set(vc.keys())
+                entries: List[Dict[str, Any]] = []
+                for mid in all_mids:
+                    gl = global_markets.get(mid) or {}
+                    entries.append({
+                        "id": mid,
+                        "name": str(gl.get("name") or f"Market {mid}"),
+                        "market_type": str(gl.get("market_type") or "Unknown"),
+                        "in_snapshot": mid in sc,
+                        "seen_in_snapshot": sc.get(mid, 0),
+                        "seen_in_v4_sample": vc.get(mid, 0),
+                    })
+                entries.sort(
+                    key=lambda e: (
+                        0 if e["in_snapshot"] else 1,
+                        -e["seen_in_snapshot"],
+                        -e["seen_in_v4_sample"],
+                        _sort_mid_key(e["id"]),
+                    )
+                )
+                by_sport_out[sp_name] = entries
+
+            all_templates: List[Dict[str, str]] = []
+            for mid in sorted(global_markets.keys(), key=_sort_mid_key):
+                gl = global_markets.get(mid) or {}
+                if not isinstance(gl, dict):
+                    continue
+                all_templates.append({
+                    "id": str(mid),
+                    "name": str(gl.get("name") or f"Market {mid}"),
+                    "market_type": str(gl.get("market_type") or "Unknown"),
+                })
+
+            payload = {
+                "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "lang": lang,
+                "source": "betify10.sh",
+                "sampled_per_sport": sample_per_sport if use_v4_sample else 0,
+                "v4_upgraded_events": v4_upgraded,
+                "total_templates": len(all_templates),
+                "by_sport": by_sport_out,
+                "all_templates": all_templates,
+            }
+
+            out_dir = os.path.dirname(os.path.abspath(out_path))
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_path = f"{out_path}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, out_path)
+
+            elapsed = time.time() - start_time
+            print("\n" + "=" * 72)
+            print("  AVAILABLE MARKETS REPORT")
+            print("=" * 72)
+            for sp_name, entries in by_sport_out.items():
+                snap_n = sum(1 for e in entries if e["in_snapshot"])
+                v4_only_n = len(entries) - snap_n
+                print(
+                    f"  * {sp_name:<34}: {len(entries):>4} markets "
+                    f"(snapshot={snap_n:>3}, v4_extra={v4_only_n:>3})"
+                )
+            print("-" * 72)
+            print(f"  Global Templates  : {len(all_templates)}")
+            print(f"  Execution Time    : {elapsed:.2f} s")
+            print(f"  Output File       : {os.path.abspath(out_path)}")
+            print("=" * 72)
+            return True
+    except Exception as exc:
+        print(f"\n[ERROR] --list-markets failed: {exc}")
+        return False
+
+
 def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], float]:
     start_time = time.time()
     lang = args.lang or config.get("lang", "fr")
@@ -278,15 +506,7 @@ def run_scrape(args, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], floa
     retries = int(config.get("max_retries", 1))
     max_blocks = int(config.get("max_consecutive_blocks", 3))
 
-    sports_filter: List[str] = []
-    if args.sports:
-        sports_filter = [s.strip() for s in args.sports.split(",") if s.strip()]
-    elif isinstance(config.get("sports_filter"), list) and config["sports_filter"]:
-        sports_filter = [str(s).strip() for s in config["sports_filter"] if str(s).strip()]
-    elif USE_SPORT_FILTER:
-        sports_filter = [name for name, enabled in SPORTS_ENABLED.items() if enabled]
-        if not sports_filter:
-            raise RuntimeError("No sports enabled in SPORTS_ENABLED at the top of main.py.")
+    sports_filter = _resolve_sports_filter(args, config)
     filter_set = {s.lower() for s in sports_filter}
     if filter_set:
         print(f"  [*] Sport filter active ({len(sports_filter)}): {', '.join(sports_filter)}")
@@ -610,12 +830,13 @@ def run_single_cycle(args, config: Dict[str, Any], cycle_num: int = 1) -> bool:
 def main() -> None:
     config = load_config()
     parser = argparse.ArgumentParser(description="Betify Multi-Sport Live & Prematch Odds Scraper")
-    parser.add_argument("--out", default=config.get("output_file", "all_matches.json"), help="Output JSON file path")
+    parser.add_argument("--out", default=None, help="Output JSON file path (default: all_matches.json, or available_markets.json with --list-markets)")
     parser.add_argument("--url", default=None, help="Override target sportsbook URL (default from config.json)")
     parser.add_argument("--lang", default=None, choices=["fr", "en"], help="Language for sport/market names (default: fr)")
     parser.add_argument("--mode", default=None, choices=["full", "fast"], help="full = all markets per event, fast = snapshot main markets")
     parser.add_argument("--sports", default=None, help="Comma-separated sport names/slugs/ids to scrape (default: ALL sports)")
     parser.add_argument("--markets-file", default=None, help="Path to markets.json filter file (default: markets.json)")
+    parser.add_argument("--list-markets", action="store_true", help="Write available_markets.json (all templates + markets per sport)")
     parser.add_argument("--limit", type=int, default=0, help="Optional max events per sport (0 = no limit)")
     parser.add_argument("--concurrency", type=int, default=None, help="Parallel in-browser requests for full mode")
     parser.add_argument("--delay-ms", type=int, default=None, help="Per-worker delay in ms between requests")
@@ -626,6 +847,18 @@ def main() -> None:
     parser.add_argument("--max-runs", type=int, default=None, help="Max cycles in daemon mode")
     parser.add_argument("--verify-only", action="store_true", help="Only validate an existing JSON output file")
     args = parser.parse_args()
+
+    if args.list_markets:
+        print("\n" + "=" * 72)
+        print("  BETIFY AVAILABLE MARKETS EXPORTER")
+        print("=" * 72)
+        success = run_list_markets(args, config)
+        if not success:
+            sys.exit(1)
+        return
+
+    if args.out is None:
+        args.out = config.get("output_file", "all_matches.json")
 
     if args.verify_only:
         if not os.path.exists(args.out):
