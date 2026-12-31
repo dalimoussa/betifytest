@@ -267,6 +267,8 @@ def _needs_event_description(
 
 
 def _resolve_sports_filter(args, config: Dict[str, Any]) -> List[str]:
+    if getattr(args, "all_sports", False):
+        return []
     sports_filter: List[str] = []
     if args.sports:
         sports_filter = [s.strip() for s in args.sports.split(",") if s.strip()]
@@ -285,7 +287,8 @@ def run_list_markets(args, config: Dict[str, Any]) -> bool:
     lang = args.lang or config.get("lang", "fr")
     include_prematch = (not args.no_prematch) and bool(config.get("include_prematch", True))
     include_live = (not args.no_live) and bool(config.get("include_live", True))
-    sample_per_sport = int(args.limit) if args.limit and args.limit > 0 else 3
+    default_sample = 2 if getattr(args, "all_sports", False) else 3
+    sample_per_sport = int(args.limit) if args.limit and args.limit > 0 else default_sample
     use_v4_sample = args.mode != "fast"
     concurrency = int(args.concurrency or config.get("concurrency", 2))
     delay_ms = int(args.delay_ms if args.delay_ms is not None else max(350, int(config.get("request_delay_ms", 350))))
@@ -484,6 +487,7 @@ def run_list_markets(args, config: Dict[str, Any]) -> bool:
                     f"(snapshot={snap_n:>3}, v4_extra={v4_only_n:>3})"
                 )
             print("-" * 72)
+            print(f"  Total Sports      : {len(by_sport_out)}")
             print(f"  Global Templates  : {len(all_templates)}")
             print(f"  Execution Time    : {elapsed:.2f} s")
             print(f"  Output File       : {os.path.abspath(out_path)}")
@@ -835,6 +839,7 @@ def main() -> None:
     parser.add_argument("--lang", default=None, choices=["fr", "en"], help="Language for sport/market names (default: fr)")
     parser.add_argument("--mode", default=None, choices=["full", "fast"], help="full = all markets per event, fast = snapshot main markets")
     parser.add_argument("--sports", default=None, help="Comma-separated sport names/slugs/ids to scrape (default: ALL sports)")
+    parser.add_argument("--all-sports", action="store_true", help="Ignore SPORTS_ENABLED and process every sport available")
     parser.add_argument("--markets-file", default=None, help="Path to markets.json filter file (default: markets.json)")
     parser.add_argument("--list-markets", action="store_true", help="Write available_markets.json (all templates + markets per sport)")
     parser.add_argument("--limit", type=int, default=0, help="Optional max events per sport (0 = no limit)")

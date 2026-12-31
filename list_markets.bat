@@ -25,9 +25,9 @@ if errorlevel 1 (
     )
 )
 
-echo [*] Exporting all market templates and markets seen per sport...
+echo [*] Exporting all sports and available markets to available_markets.json...
 echo.
-python main.py --list-markets --out available_markets.json %*
+python main.py --list-markets --all-sports --limit 2 --out available_markets.json %*
 
 echo.
 pause

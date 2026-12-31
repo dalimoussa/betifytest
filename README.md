@@ -16,7 +16,7 @@ pip install -r requirements.txt
 
 - Double-click `run_betify.bat` to open Chrome, fetch all sports (prematch, live, and outrights), validate the output, and save `all_matches.json`.
 - Double-click `run_betify_full.bat` to also pull extra per-match markets (handicaps, corners, cards, player props). It uses slower pacing to avoid rate limits.
-- Double-click `list_markets.bat` to export all available market IDs and names per sport into `available_markets.json`.
+- Double-click `list_markets.bat` to export available market IDs and names for all sports into `available_markets.json` (samples 2 matches per sport on `v4` to stay under rate limits).
 
 ## Choosing Sports
 
@@ -38,7 +38,7 @@ Note: Betby's `v4` endpoint always returns all markets for a match in one reques
 ```bash
 python main.py --out all_matches.json --mode fast
 python main.py --out all_matches.json --mode full --sports "Football" --limit 20
-python main.py --list-markets --out available_markets.json
+python main.py --list-markets --all-sports --limit 2 --out available_markets.json
 python main.py --out all_matches_en.json --mode fast --lang en
 python main.py --verify-only --out all_matches.json
 ```
